@@ -1,0 +1,15 @@
+[package]
+name = "box-state"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT OR Apache-2.0"
+description = "Honest machine-state telemetry for benchmarks: SoC power rails, thermals with trip points, clocks, load, memory — one-line labels, JSON snapshots, energy integration, thermal guards. Built for Jetson (ina3221) but degrades gracefully anywhere."
+repository = "https://github.com/SuperInstance/box-state"
+documentation = "https://docs.rs/box-state"
+readme = "README.md"
+keywords = ["jetson", "telemetry", "benchmarking", "hwmon", "energy"]
+categories = ["hardware-support", "development-tools::profiling"]
+
+[profile.release]
+opt-level = 2
