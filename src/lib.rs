@@ -283,8 +283,21 @@ pub struct EnergyReport {
     pub samples: u64,
     /// Mean summed watts across all REPORTED rails — rails can overlap
     /// (e.g. Thor's ina238 appears to measure total feed); use per-rail joules
-    /// for attribution.
+    /// for attribution. Always canonical `+0.0` when no rails were seen
+    /// (never `-0.0`: empty-iterator `sum::<f64>()` starts from `-0.0`).
     pub mean_total_w: f64,
+    /// How many power rails were actually detected (0 on boards with
+    /// thermal-only hwmon, e.g. the UNO Q: `mean_total_w` is meaningless
+    /// there — check this field before trusting watts).
+    pub rails_detected: usize,
+}
+
+/// Mean watts, canonicalized: an empty rail map sums to `-0.0` in IEEE-754
+/// (`Iterator::sum` seeds with `-0.0` via `Sum`), and `-0.0 / wall` stays
+/// `-0.0`, which prints as "-0.00". Fold any zero to `+0.0`.
+fn canonical_mean_w(total_j: f64, wall_s: f64) -> f64 {
+    let m = if wall_s > 0.0 { total_j / wall_s } else { 0.0 };
+    if m == 0.0 { 0.0 } else { m }
 }
 
 impl EnergyMeter {
@@ -330,7 +343,8 @@ impl EnergyMeter {
         let samples = joules.remove("__samples__").unwrap_or(0.0) as u64;
         let wall_s = self.started.elapsed().as_secs_f64();
         let total_j: f64 = joules.values().sum();
-        EnergyReport { joules, wall_s, samples, mean_total_w: if wall_s > 0.0 { total_j / wall_s } else { 0.0 } }
+        let rails_detected = joules.len();
+        EnergyReport { joules, wall_s, samples, mean_total_w: canonical_mean_w(total_j, wall_s), rails_detected }
     }
 }
 
@@ -368,6 +382,20 @@ impl ThermalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mean_watts_never_negative_zero() {
+        // Regression (0.1.1, reproduced live on the UNO Q board): thermal-only
+        // hwmon => zero rails => empty-map sum::<f64>() is -0.0 (IEEE-754 Sum
+        // seeds from -0.0), and -0.0/wall stays -0.0, printing "-0.00".
+        let empty: f64 = BTreeMap::<String, f64>::new().values().sum();
+        assert!(empty.is_sign_negative(), "precondition: empty f64 sum is -0.0");
+        let m = canonical_mean_w(empty, 3.458);
+        assert!(m == 0.0 && m.is_sign_positive(), "-0.0 must canonicalize to +0.0");
+        assert_eq!(format!("{m:.2}"), "0.00");
+        assert_eq!(canonical_mean_w(0.0, 0.0), 0.0, "zero wall time => +0.0");
+        // real means are untouched (Thor VDD_GPU example: 112.7 J / 3.458 s)
+        assert!((canonical_mean_w(112.7, 3.458) - 32.59).abs() < 0.01);
+    }
     #[test]
     fn parses() {
         assert_eq!(parse_loadavg("4.88 5.02 4.97 3/1234 5678\n"), Some((4.88, 5.02, 4.97)));

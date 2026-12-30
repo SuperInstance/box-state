@@ -56,6 +56,7 @@ fn main() -> ExitCode {
                     for (k, v) in &report.joules {
                         println!("RESULT rail={k} joules={v:.3}");
                     }
+                    println!("RESULT rails={}", report.rails_detected);
                     println!("RESULT mean_total_w={:.2}", report.mean_total_w);
                     println!("RESULT before: {}", before.label());
                     println!("RESULT after:  {}", after.label());
