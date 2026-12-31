@@ -24,9 +24,16 @@ RESULT rail=VDD_GPU joules=71.629
 RESULT mean_total_w=132.38
 RESULT before: load=7.5 tj-thermal=59.4C ...
 RESULT after:  load=7.5 tj-thermal=58.6C ...
+
+$ box-state energy --json --interval-ms 50 -- ./my_benchmark | tail -1
+{"schema":"box-state-energy/v1","unix_ts":1798627330.114,"command":"./my_benchmark","command_argv":["./my_benchmark"],"exit":0,"interval_ms":50,"wall_s":3.008,"samples":56,"rails_detected":5,"joules":{"VDD_GPU":71.629,...},"mean_total_w":132.38,"before":{...box-state/v1...},"after":{...box-state/v1...}}
 ```
 
 `RESULT` lines are grep-friendly for CI scripts, quest runners, and witness tapes.
+`energy --json` appends one line of `box-state-energy/v1` JSON **after** the RESULT
+lines — the RESULT lines stay byte-compatible, so existing adapters keep parsing
+them and cell ingestors (fleet-cell, quilt tapes) get a declared schema instead of
+synthesizing one.
 
 ## Library
 
@@ -50,7 +57,11 @@ guard.check(&s).expect("too hot to benchmark honestly");
   rails therefore double-counts. `mean_total_w` is the *sum of reported rails*; use per-rail
   numbers for attribution.
 - **Clock units**: devfreq `cur_freq` is documented in kHz, but this device reports Hz
-  (1 575 000 000 = 1.575 GHz). The label normalizes by magnitude; the JSON keeps raw values.
+  (1 575 000 000 = 1.575 GHz). Since 0.2.0 the JSON normalizes by magnitude
+  (`normalize_freq_hz`) and emits honest **`freqs_hz`**; **`freqs_khz`** is kept for one
+  deprecation cycle, now truly kHz (Hz ÷ 1000). Before 0.2.0 `freqs_khz` carried the raw
+  Hz reading — a 1000× bug bait found by the grid PoC; if you compensated for it, switch
+  to `freqs_hz`.
 - Sampling integrates trapezoidally (µW × dt); at 50 ms on a box whose rails move with DVFS the
   error is bounded by the sample interval — state it when you publish joules.
 

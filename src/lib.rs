@@ -49,11 +49,13 @@ pub struct Snapshot {
     /// Power rails in microwatts, keyed by hwmon label (e.g. `VDD_GPU`).
     pub rails_uw: BTreeMap<String, RailUw>,
     /// Thermal zones: name → (temp_milliC, Option<trip0_milliC>).
+    #[allow(non_snake_case)] // the unit label (mC) in the name is the point
     pub thermals_mC: BTreeMap<String, (i64, Option<i64>)>,
-    /// Devfreq devices: name → `cur_freq` in the unit the device reports
-    /// (documented kHz; some devices — e.g. Thor — report Hz; [`Snapshot::label`]
-    /// normalizes by magnitude, JSON keeps raw).
-    pub freqs_khz: BTreeMap<String, u64>,
+    /// Devfreq devices: name → clock in Hz, normalized at scan time by
+    /// [`normalize_freq_hz`] (the devfreq ABI documents `cur_freq` as kHz, but
+    /// real devices — e.g. Thor, UNO Q — report Hz; as of 0.2.0 the field name
+    /// tells the truth).
+    pub freqs_hz: BTreeMap<String, u64>,
     /// Collection instant (monotonic, for deltas).
     pub at: Instant,
     /// Wall time of collection (unix seconds, f64).
@@ -69,7 +71,7 @@ impl Default for Snapshot {
             swap_free_kib: None,
             rails_uw: BTreeMap::new(),
             thermals_mC: BTreeMap::new(),
-            freqs_khz: BTreeMap::new(),
+            freqs_hz: BTreeMap::new(),
             at: Instant::now(),
             unix_ts: 0.0,
         }
@@ -96,7 +98,7 @@ impl Snapshot {
         }
         s.rails_uw = scan_hwmon("/sys/class/hwmon");
         s.thermals_mC = scan_thermals("/sys/class/thermal");
-        s.freqs_khz = scan_devfreq("/sys/class/devfreq");
+        s.freqs_hz = scan_devfreq("/sys/class/devfreq");
         s
     }
 
@@ -110,12 +112,10 @@ impl Snapshot {
         if let Some((name, (mc, _))) = hottest(&self.thermals_mC) {
             parts.push(format!("{}={:.1}C", short_zone(name), *mc as f64 / 1000.0));
         }
-        for (k, v) in &self.freqs_khz {
-            if k.contains("gpc") || self.freqs_khz.len() == 1 {
-                // devfreq cur_freq is documented kHz, but some devices (Thor) report Hz;
-                // normalize by magnitude: >1e8 must be Hz
-                let khz = if *v > 100_000_000 { *v / 1000 } else { *v };
-                parts.push(format!("{}={}MHz", short_zone(k), khz / 1000));
+        for (k, v) in &self.freqs_hz {
+            if k.contains("gpc") || self.freqs_hz.len() == 1 {
+                // freqs_hz is already normalized by normalize_freq_hz: Hz → MHz
+                parts.push(format!("{}={}MHz", short_zone(k), v / 1_000_000));
                 break;
             }
         }
@@ -155,10 +155,18 @@ impl Snapshot {
             o.push_str(&format!("\"{k}\":{{\"temp\":{t},\"trip\":{}}}",
                 match trip { Some(x) => x.to_string(), None => "null".into() }));
         }
-        o.push_str("},\"freqs_khz\":{");
-        for (i, (k, v)) in self.freqs_khz.iter().enumerate() {
+        // 0.2.0 (grid PoC friction F4): freqs_hz is the honest field; freqs_khz
+        // stays for one deprecation cycle, now truly kHz (Hz/1000) instead of the
+        // raw device reading that was Hz under a kHz name.
+        o.push_str("},\"freqs_hz\":{");
+        for (i, (k, v)) in self.freqs_hz.iter().enumerate() {
             if i > 0 { o.push(','); }
             o.push_str(&format!("\"{k}\":{v}"));
+        }
+        o.push_str("},\"freqs_khz\":{");
+        for (i, (k, v)) in self.freqs_hz.iter().enumerate() {
+            if i > 0 { o.push(','); }
+            o.push_str(&format!("\"{k}\":{}", v / 1000));
         }
         o.push('}');
         for (k, v) in [("mem_total_kib", self.mem_total_kib), ("mem_available_kib", self.mem_available_kib), ("swap_free_kib", self.swap_free_kib)] {
@@ -251,7 +259,20 @@ pub fn scan_thermals(root: &str) -> BTreeMap<String, (i64, Option<i64>)> {
     out
 }
 
-/// Scan `/sys/class/devfreq`: device → cur_freq.
+/// Normalize a devfreq `cur_freq` reading to Hz.
+///
+/// The devfreq ABI documents `cur_freq` in kHz, but real devices (Jetson Thor,
+/// UNO Q) report Hz — shipping the raw reading under a `freqs_khz` name was a
+/// 1000× consumer bug bait (grid PoC 2026-12-30, friction F4). Normalize by
+/// magnitude: a value above 1e8 cannot plausibly be kHz (that would be 100+
+/// GHz), so it is taken as Hz; anything at or below is taken as kHz and scaled
+/// ×1000. This is the same rule [`Snapshot::label`] has always used.
+pub fn normalize_freq_hz(raw: u64) -> u64 {
+    if raw > 100_000_000 { raw } else { raw * 1000 }
+}
+
+/// Scan `/sys/class/devfreq`: device → cur_freq normalized to Hz
+/// ([`normalize_freq_hz`]).
 pub fn scan_devfreq(root: &str) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(root) else { return out };
@@ -259,7 +280,7 @@ pub fn scan_devfreq(root: &str) -> BTreeMap<String, u64> {
         let base = e.path();
         if let Some(f) = read_i64(base.join("cur_freq")) {
             let name = base.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            out.insert(name, f as u64);
+            out.insert(name, normalize_freq_hz(f as u64));
         }
     }
     out
@@ -348,12 +369,74 @@ impl EnergyMeter {
     }
 }
 
+impl EnergyReport {
+    /// Render the `box-state-energy/v1` JSON report (hand-rolled, no serde;
+    /// schema is the first key).
+    ///
+    /// Every number carries its unit label beside it (`wall_s`, `interval_ms`,
+    /// `joules`, `mean_total_w`), the measured command round-trips as an argv
+    /// array (`command_argv`; spaces and quotes survive) alongside the legacy
+    /// joined string (`command`), `exit` is the child's exit code (`null` when
+    /// killed by a signal), and `before`/`after` embed the full `box-state/v1`
+    /// rails/state snapshots of the window (`unix_ts` is the window start).
+    /// The CLI's `energy --json` prints this *after* the usual `RESULT` lines,
+    /// which stay byte-compatible.
+    pub fn to_json(&self, cmd: &[String], exit: Option<i32>, interval_ms: u64, before: &Snapshot, after: &Snapshot) -> String {
+        let mut o = String::from("{\"schema\":\"box-state-energy/v1\",\"unix_ts\":");
+        o.push_str(&format!("{:.3}", before.unix_ts));
+        o.push_str(",\"command\":");
+        o.push_str(&jesc(&cmd.join(" ")));
+        o.push_str(",\"command_argv\":[");
+        for (i, a) in cmd.iter().enumerate() {
+            if i > 0 { o.push(','); }
+            o.push_str(&jesc(a));
+        }
+        o.push_str("],\"exit\":");
+        o.push_str(&match exit { Some(c) => c.to_string(), None => "null".into() });
+        o.push_str(&format!(",\"interval_ms\":{interval_ms}"));
+        o.push_str(&format!(",\"wall_s\":{:.3}", self.wall_s));
+        o.push_str(&format!(",\"samples\":{}", self.samples));
+        o.push_str(&format!(",\"rails_detected\":{}", self.rails_detected));
+        o.push_str(",\"joules\":{");
+        for (i, (k, v)) in self.joules.iter().enumerate() {
+            if i > 0 { o.push(','); }
+            o.push_str(&format!("{}:{v:.3}", jesc(k)));
+        }
+        o.push_str("},\"mean_total_w\":");
+        o.push_str(&format!("{:.2}", self.mean_total_w));
+        o.push_str(",\"before\":");
+        o.push_str(&before.to_json());
+        o.push_str(",\"after\":");
+        o.push_str(&after.to_json());
+        o.push('}');
+        o
+    }
+}
+
+/// Minimal JSON string escaper: quotes, backslashes, control characters.
+fn jesc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 /// Thermal guard: abort stress work before hitting trip points.
 #[derive(Clone, Debug)]
 pub struct ThermalGuard {
     /// Absolute ceiling in milliC (used even if trips are unreadable).
+    #[allow(non_snake_case)] // the unit label (mC) in the name is the point
     pub max_mC: i64,
     /// Margin below each zone's first trip point, milliC.
+    #[allow(non_snake_case)] // the unit label (mC) in the name is the point
     pub trip_margin_mC: i64,
 }
 
@@ -410,13 +493,57 @@ mod tests {
         let mut s = Snapshot::default();
         s.load = Some((8.1, 7.0, 6.0));
         s.thermals_mC.insert("tj-thermal".into(), (57_100, Some(80_000)));
-        s.freqs_khz.insert("gpu-gpc-0".into(), 1_575_000);
+        s.freqs_hz.insert("gpu-gpc-0".into(), 1_575_000_000);
         s.rails_uw.insert("VDD_GPU".into(), 24_300_000);
         s.mem_available_kib = Some(50 * 1024 * 1024);
         let l = s.label();
         assert!(l.contains("load=8.1") && l.contains("57.1C") && l.contains("1575MHz") && l.contains("24.3W") && l.contains("avail=50.0G"), "{l}");
         let j = s.to_json();
         assert!(j.contains("\"schema\":\"box-state/v1\"") && j.contains("\"VDD_GPU\":24300000"));
+        assert!(j.contains("\"freqs_hz\":{\"gpu-gpc-0\":1575000000}"), "{j}");
+        assert!(j.contains("\"freqs_khz\":{\"gpu-gpc-0\":1575000}"), "{j}");
+    }
+    #[test]
+    fn freq_unit_conversion_kat() {
+        // KAT (grid PoC F4, the 1000× bug bait): known Hz in → both JSON fields
+        // carry the honest value under their own names.
+        assert_eq!(normalize_freq_hz(1_575_000_000), 1_575_000_000); // Thor gpu-gpc-0: raw reading is Hz
+        assert_eq!(normalize_freq_hz(1_107_000_000), 1_107_000_000); // Thor vic
+        assert_eq!(normalize_freq_hz(355_200), 355_200_000);         // a true-kHz reporter scales ×1000
+        assert_eq!(normalize_freq_hz(100_000_001), 100_000_001);     // just above the magnitude rule
+        assert_eq!(normalize_freq_hz(100_000_000), 100_000_000_000); // at the boundary: taken as kHz
+        let mut s = Snapshot::default();
+        s.freqs_hz.insert("gpu-gpc-0".into(), normalize_freq_hz(1_575_000_000));
+        s.freqs_hz.insert("8188050000.vic".into(), normalize_freq_hz(1_107_000_000));
+        let j = s.to_json();
+        assert!(j.contains("\"freqs_hz\":{\"8188050000.vic\":1107000000,\"gpu-gpc-0\":1575000000}"), "{j}");
+        assert!(j.contains("\"freqs_khz\":{\"8188050000.vic\":1107000,\"gpu-gpc-0\":1575000}"), "{j}");
+    }
+    #[test]
+    fn energy_json_shape() {
+        // box-state-energy/v1: schema first key, labeled units, argv round-trip,
+        // exit passthrough, embedded before/after box-state/v1 snapshots.
+        let mut before = Snapshot::default();
+        before.unix_ts = 1798684059.642;
+        before.rails_uw.insert("VDD_GPU".into(), 13_376_960);
+        let after = Snapshot::default();
+        let mut rep = EnergyReport { joules: BTreeMap::new(), wall_s: 3.458, samples: 56, mean_total_w: 20.71, rails_detected: 1 };
+        rep.joules.insert("VDD_GPU".into(), 71.629);
+        let cmd: Vec<String> = vec!["./my bench".into(), "a\"b".into()];
+        let j = rep.to_json(&cmd, Some(124), 50, &before, &after);
+        assert!(j.starts_with("{\"schema\":\"box-state-energy/v1\""), "{j}");
+        assert!(j.contains("\"unix_ts\":1798684059.642"), "{j}");
+        assert!(j.contains("\"command\":\"./my bench a\\\"b\""), "{j}");
+        assert!(j.contains("\"command_argv\":[\"./my bench\",\"a\\\"b\"]"), "{j}");
+        assert!(j.contains("\"exit\":124") && j.contains("\"interval_ms\":50"), "{j}");
+        assert!(j.contains("\"wall_s\":3.458") && j.contains("\"samples\":56"), "{j}");
+        assert!(j.contains("\"rails_detected\":1"), "{j}");
+        assert!(j.contains("\"joules\":{\"VDD_GPU\":71.629}"), "{j}");
+        assert!(j.contains("\"mean_total_w\":20.71"), "{j}");
+        assert!(j.contains("\"before\":{\"schema\":\"box-state/v1\""), "{j}");
+        assert!(j.contains("\"after\":{\"schema\":\"box-state/v1\""), "{j}");
+        let j2 = rep.to_json(&cmd, None, 50, &before, &after);
+        assert!(j2.contains("\"exit\":null"), "{j2}");
     }
     #[test]
     fn guard_trips() {

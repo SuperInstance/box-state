@@ -22,13 +22,16 @@ fn main() -> ExitCode {
             }
         }
         "energy" => {
-            // energy [--interval-ms N] -- cmd args...
+            // energy [--interval-ms N] [--json] -- cmd args...
             let mut ms = 10u64;
+            let mut json_out = false;
             let mut i = 1;
             while i < args.len() && args[i] != "--" {
                 if args[i] == "--interval-ms" {
                     if let Some(v) = args.get(i + 1).and_then(|s| s.parse().ok()) { ms = v; }
                     i += 1;
+                } else if args[i] == "--json" {
+                    json_out = true;
                 }
                 i += 1;
             }
@@ -60,6 +63,11 @@ fn main() -> ExitCode {
                     println!("RESULT mean_total_w={:.2}", report.mean_total_w);
                     println!("RESULT before: {}", before.label());
                     println!("RESULT after:  {}", after.label());
+                    // 0.2.0 (grid PoC F1): --json appends the box-state-energy/v1
+                    // report AFTER the RESULT lines, which stay byte-compatible.
+                    if json_out {
+                        println!("{}", report.to_json(rest, st.code(), ms, &before, &after));
+                    }
                     if st.success() { ExitCode::SUCCESS } else { ExitCode::from(1) }
                 }
                 Err(e) => {
@@ -69,7 +77,7 @@ fn main() -> ExitCode {
             }
         }
         "--help" | "-h" | "help" => {
-            println!("box-state [label|json|watch [N] [ms]|energy [--interval-ms N] -- CMD ARGS...]\n\nRESULT lines are grep-friendly for quest scripts and tapes.");
+            println!("box-state [label|json|watch [N] [ms]|energy [--interval-ms N] [--json] -- CMD ARGS...]\n\nRESULT lines are grep-friendly for quest scripts and tapes.\nenergy --json appends a box-state-energy/v1 JSON report after the RESULT lines.");
         }
         other => {
             eprintln!("unknown command {other}");
