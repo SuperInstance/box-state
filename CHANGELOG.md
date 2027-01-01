@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.3.0 — 2026-12-31
+
+Strictly **additive**: `box-state/v1` JSON, `box-state-energy/v1`, `RESULT`
+lines, `label()` output, exit codes, and every 0.2 public API item are
+byte/API-identical — pinned by `tests/backcompat.rs` (exact golden strings +
+CLI surface + API compile pin). QB4 modular-harmony §3 Rank 3: the fleet's
+co-tenancy law (measurement hygiene on a shared box) becomes a primitive
+every receipt can cite, instead of prose + per-lane hand-rolled loadavg
+checks. What it unblocks: every future lane's measurement receipt ships a
+`box-state-tenancy/v1` label (exp16's `contended-box/clean-gpu`,
+kv-measurements' mid-burst cells, the arena's void-rep rule all converge on
+one instrument).
+
+- **`tenancy` module** — `Tenancy::collect(&TenancyConfig)`: loadavg (1-min
+  over nproc), MemAvailable, GPU hints (nvidia-smi util under a hard timeout,
+  else vdd_gpu-class hwmon rail watts — the arena's caps path, looked up by
+  label so hwmon renumbering can't bite), named co-tenant processes
+  (thor_math/llama-server/ComfyUI via /proc), ollama resident models
+  (`ollama ps` only if already installed; nothing is ever started). Every
+  missing sensor degrades to `unknown` with a reason string — a receipt, not
+  an error. `Tenancy::classify` is pure (KAT target).
+- **Labels** — clean / contended / unknown (unknown = honest default when
+  neither load nor memory is readable); per-dimension verdicts give
+  exp16-style `contended-box/clean-gpu` splits without a second label API.
+- **Thresholds overridable** — `TenancyConfig` (defaults KAT-pinned: load
+  ratio 0.5, mem floor 16 GiB, GPU util 20%, rail 75 W, co-tenants contend);
+  CLI flags `--load-ratio` / `--mem-min-gib` / `--gpu-busy-pct` /
+  `--no-cotenants` / `--no-ollama`.
+- **Receipt JSON** — `box-state-tenancy/v1` (hand-rolled, zero deps, schema
+  first; `tenancy` mirrors `label` for QB4's field name; samples carry
+  ok/reason; `thresholds_used` travels with the verdict; golden-pinned
+  byte-for-byte). `explain()` one-liner.
+- **CLI** — `box-state tenancy [--watch N] [--interval-ms MS] …`; exit codes
+  0 clean / 10 contended / 20 unknown (worst sample wins over a series).
+- **Tests** — 12 new KATs (classifier boundaries, every unknown path,
+  overrides, defaults pinned, JSON goldens, live collect smoke), 3 CLI
+  exit-code/series tests, 4 backcompat pins; `tests/` dir now in use.
+- Housekeeping (behavior-neutral): repo made fmt-clean under rustfmt 1.11
+  (0.2.0 sources predate it), 5 clippy lints fixed in pre-existing code
+  (identity map, two needless borrows, two `Default`+field-assign test
+  patterns), and the 0.1.1 `-0.0` test's std-version-dependent precondition
+  replaced with a toolchain-portable output-contract loop (0.2.0 fails the
+  same way on 1.74 — verified on the published commit). MSRV 1.74 now
+  actually verified: full suite green on `cargo +1.74` and stable 1.100.
+
 ## 0.2.0 — 2026-12-30
 
 Grid-PoC P3 friction fixes (fleet-handoff `data/grid-poc-2026-12-30/POC-REPORT.md`,

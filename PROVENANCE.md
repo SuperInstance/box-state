@@ -16,3 +16,5 @@ The sysfs interfaces consumed (`/proc/loadavg`, `/proc/meminfo`, `/sys/class/hwm
 Device-specific findings recorded in the README caveats (Hz-vs-kHz devfreq on this device;
 ina238 rail overlap) were measured live on 2026-12-30 and are the kind of facts this crate
 exists to keep beside numbers.
+
+0.3.0's tenancy law codifies the fleet's own documented incidents (exp16's contended-box label from vdd_gpu watts, kv-measurements' mid-burst loadavg cells, the arena's void-rep contention protocol; QB4 modular-harmony report 2026-12-31, §3 Rank 3). The nvidia-smi / ollama probes are read-only and timeout-capped; no external code was read or translated for them either.

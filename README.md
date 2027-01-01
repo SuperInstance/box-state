@@ -29,6 +29,9 @@ $ box-state energy --json --interval-ms 50 -- ./my_benchmark | tail -1
 {"schema":"box-state-energy/v1","unix_ts":1798627330.114,"command":"./my_benchmark","command_argv":["./my_benchmark"],"exit":0,"interval_ms":50,"wall_s":3.008,"samples":56,"rails_detected":5,"joules":{"VDD_GPU":71.629,...},"mean_total_w":132.38,"before":{...box-state/v1...},"after":{...box-state/v1...}}
 ```
 
+$ box-state tenancy            # exit 0 clean · 10 contended · 20 unknown
+{"schema":"box-state-tenancy/v1","tenancy":"contended","label":"contended",...,"reasons":["load 7.62/14 cores over ratio 0.500","gpu util 97.0% over 20.0%","co-tenants running: thor_math@2578"],...}
+
 `RESULT` lines are grep-friendly for CI scripts, quest runners, and witness tapes.
 `energy --json` appends one line of `box-state-energy/v1` JSON **after** the RESULT
 lines — the RESULT lines stay byte-compatible, so existing adapters keep parsing
@@ -49,6 +52,46 @@ println!("{:?} J on VDD_GPU over {:.2}s", report.joules.get("VDD_GPU"), report.w
 let guard = box_state::ThermalGuard::default(); // max 90C, 10C below trips
 guard.check(&s).expect("too hot to benchmark honestly");
 ```
+
+## Tenancy (0.3.0): the co-tenancy law as a primitive
+
+A shared box needs a shared hygiene law. The fleet's law was prose plus
+per-lane hand-rolled loadavg checks — and lanes labeled inconsistently:
+exp16 stamped `contended-box/clean-gpu` off vdd_gpu watts, kv-measurements
+cited mid-burst 1-min loadavg cells, and the arena runs its own contention
+protocol with a void-rep rule. `box-state tenancy` makes the law citable:
+
+- **Label set:** `clean` · `contended` · `unknown` (unknown = honest default
+  when neither load nor memory is readable; every sampler degrades to a
+  receipt with a reason, never an error).
+- **Signals:** `/proc/loadavg` (1-min over nproc), MemAvailable, GPU hints
+  (nvidia-smi utilization if the binary exists and answers within a timeout,
+  else vdd_gpu-class hwmon rail watts), named co-tenant processes
+  (thor_math / llama-server / ComfyUI in `/proc`), ollama resident models
+  (`ollama ps` read-only, only if already installed — nothing is ever started).
+- **Defaults (fleet hygiene bar, KAT-pinned):** load1 > nproc × 0.5;
+  MemAvailable < 16 GiB; GPU util > 20%; rail > 75 W when util unreadable;
+  named co-tenant present ⇒ contended. All overridable via `TenancyConfig`
+  or CLI flags (`--load-ratio`, `--mem-min-gib`, `--gpu-busy-pct`,
+  `--no-cotenants`, `--no-ollama`) — lanes have different bars.
+- **Rule:** any triggered threshold ⇒ contended ⇒ short bursts (≤ 90 s),
+  contested reps void or footnoted (the arena's void-rep rule), and the
+  receipt travels with the measurement so a reader never has to re-guess
+  the box.
+
+```console
+$ box-state tenancy > tenancy.json; echo $?
+10                                  # 0 clean · 10 contended · 20 unknown
+$ box-state tenancy --watch 4 --interval-ms 2000 | tail -1 | jq -r '.tenancy, .explain? // empty'
+contended
+```
+
+Exit codes gate scripts: `0` clean, `10` contended, `20` unknown (over a
+`--watch` series the worst sample wins). The JSON is `box-state-tenancy/v1`
+— one line, schema first, no serde, pinned by a golden test so a lane can
+paste it into a tape cell payload verbatim. Library: `Tenancy::collect`,
+`Tenancy::classify` (pure), `explain()` (`"contended: load 8.1/14 cores over,
+mem ok, gpu busy (nvidia-smi)"`).
 
 ## Honest caveats (learned by using it)
 

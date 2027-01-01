@@ -27,6 +27,13 @@
 
 #![warn(missing_docs)]
 
+mod tenancy;
+
+pub use tenancy::{
+    CotenantSample, GpuSample, LoadSample, MemSample, OllamaSample, Tenancy, TenancyConfig,
+    TenancyLabel, TenancySamples, Verdict,
+};
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -146,31 +153,54 @@ impl Snapshot {
         }
         o.push_str(",\"rails_uw\":{");
         for (i, (k, v)) in self.rails_uw.iter().enumerate() {
-            if i > 0 { o.push(','); }
+            if i > 0 {
+                o.push(',');
+            }
             o.push_str(&format!("\"{k}\":{v}"));
         }
         o.push_str("},\"thermals_mC\":{");
         for (i, (k, (t, trip))) in self.thermals_mC.iter().enumerate() {
-            if i > 0 { o.push(','); }
-            o.push_str(&format!("\"{k}\":{{\"temp\":{t},\"trip\":{}}}",
-                match trip { Some(x) => x.to_string(), None => "null".into() }));
+            if i > 0 {
+                o.push(',');
+            }
+            o.push_str(&format!(
+                "\"{k}\":{{\"temp\":{t},\"trip\":{}}}",
+                match trip {
+                    Some(x) => x.to_string(),
+                    None => "null".into(),
+                }
+            ));
         }
         // 0.2.0 (grid PoC friction F4): freqs_hz is the honest field; freqs_khz
         // stays for one deprecation cycle, now truly kHz (Hz/1000) instead of the
         // raw device reading that was Hz under a kHz name.
         o.push_str("},\"freqs_hz\":{");
         for (i, (k, v)) in self.freqs_hz.iter().enumerate() {
-            if i > 0 { o.push(','); }
+            if i > 0 {
+                o.push(',');
+            }
             o.push_str(&format!("\"{k}\":{v}"));
         }
         o.push_str("},\"freqs_khz\":{");
         for (i, (k, v)) in self.freqs_hz.iter().enumerate() {
-            if i > 0 { o.push(','); }
+            if i > 0 {
+                o.push(',');
+            }
             o.push_str(&format!("\"{k}\":{}", v / 1000));
         }
         o.push('}');
-        for (k, v) in [("mem_total_kib", self.mem_total_kib), ("mem_available_kib", self.mem_available_kib), ("swap_free_kib", self.swap_free_kib)] {
-            o.push_str(&format!(",\"{k}\":{}", match v { Some(x) => x.to_string(), None => "null".into() }));
+        for (k, v) in [
+            ("mem_total_kib", self.mem_total_kib),
+            ("mem_available_kib", self.mem_available_kib),
+            ("swap_free_kib", self.swap_free_kib),
+        ] {
+            o.push_str(&format!(
+                ",\"{k}\":{}",
+                match v {
+                    Some(x) => x.to_string(),
+                    None => "null".into(),
+                }
+            ));
         }
         o.push('}');
         o
@@ -183,16 +213,22 @@ impl Snapshot {
 }
 
 fn short_zone(s: &str) -> String {
-    s.replace("thermal_zone", "tz").replace("-0", "").replace('_', "-")
+    s.replace("thermal_zone", "tz")
+        .replace("-0", "")
+        .replace('_', "-")
 }
 fn hottest(m: &BTreeMap<String, (i64, Option<i64>)>) -> Option<(&String, &(i64, Option<i64>))> {
-    m.iter().max_by_key(|(_, (t, _))| *t).map(|(k, v)| (k, v))
+    m.iter().max_by_key(|(_, (t, _))| *t)
 }
 
 /// Parse `/proc/loadavg`-style content: three floats then more.
 pub fn parse_loadavg(s: &str) -> Option<(f64, f64, f64)> {
     let mut it = s.split_whitespace();
-    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ))
 }
 fn read_loadavg_fs(p: &str) -> std::io::Result<(f64, f64, f64)> {
     let s = std::fs::read_to_string(p)?;
@@ -226,14 +262,22 @@ fn read_i64<P: AsRef<std::path::Path>>(p: P) -> Option<i64> {
 /// matching currN_input, emit a rail keyed by inN_label (or `<chip>_inN`).
 pub fn scan_hwmon(root: &str) -> BTreeMap<String, RailUw> {
     let mut rails = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(root) else { return rails };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return rails;
+    };
     for e in entries.flatten() {
         let base = e.path();
         let chip = std::fs::read_to_string(base.join("name")).unwrap_or_default();
         let chip = chip.trim();
         for n in 0..8 {
-            let mv = match read_i64(&base.join(format!("in{n}_input"))) { Some(v) => v, None => continue };
-            let ma = match read_i64(&base.join(format!("curr{n}_input"))) { Some(v) => v, None => continue };
+            let mv = match read_i64(base.join(format!("in{n}_input"))) {
+                Some(v) => v,
+                None => continue,
+            };
+            let ma = match read_i64(base.join(format!("curr{n}_input"))) {
+                Some(v) => v,
+                None => continue,
+            };
             let label = std::fs::read_to_string(base.join(format!("in{n}_label")))
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|_| format!("{chip}_in{n}"));
@@ -246,14 +290,27 @@ pub fn scan_hwmon(root: &str) -> BTreeMap<String, RailUw> {
 /// Scan `/sys/class/thermal`: zone name/type → (temp milliC, first trip point).
 pub fn scan_thermals(root: &str) -> BTreeMap<String, (i64, Option<i64>)> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(root) else { return out };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
     for e in entries.flatten() {
         let base = e.path();
-        let Some(t) = read_i64(base.join("temp")) else { continue };
-        let zname = base.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let ttype = std::fs::read_to_string(base.join("type")).map(|s| s.trim().to_string()).unwrap_or(zname.clone());
+        let Some(t) = read_i64(base.join("temp")) else {
+            continue;
+        };
+        let zname = base
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let ttype = std::fs::read_to_string(base.join("type"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or(zname.clone());
         let trip = read_i64(base.join("trip_point_0_temp"));
-        let key = if ttype == zname { zname } else { format!("{ttype}({zname})") };
+        let key = if ttype == zname {
+            zname
+        } else {
+            format!("{ttype}({zname})")
+        };
         out.insert(key, (t, trip));
     }
     out
@@ -268,18 +325,27 @@ pub fn scan_thermals(root: &str) -> BTreeMap<String, (i64, Option<i64>)> {
 /// GHz), so it is taken as Hz; anything at or below is taken as kHz and scaled
 /// ×1000. This is the same rule [`Snapshot::label`] has always used.
 pub fn normalize_freq_hz(raw: u64) -> u64 {
-    if raw > 100_000_000 { raw } else { raw * 1000 }
+    if raw > 100_000_000 {
+        raw
+    } else {
+        raw * 1000
+    }
 }
 
 /// Scan `/sys/class/devfreq`: device → cur_freq normalized to Hz
 /// ([`normalize_freq_hz`]).
 pub fn scan_devfreq(root: &str) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(root) else { return out };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
     for e in entries.flatten() {
         let base = e.path();
         if let Some(f) = read_i64(base.join("cur_freq")) {
-            let name = base.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let name = base
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             out.insert(name, normalize_freq_hz(f as u64));
         }
     }
@@ -318,7 +384,11 @@ pub struct EnergyReport {
 /// `-0.0`, which prints as "-0.00". Fold any zero to `+0.0`.
 fn canonical_mean_w(total_j: f64, wall_s: f64) -> f64 {
     let m = if wall_s > 0.0 { total_j / wall_s } else { 0.0 };
-    if m == 0.0 { 0.0 } else { m }
+    if m == 0.0 {
+        0.0
+    } else {
+        m
+    }
 }
 
 impl EnergyMeter {
@@ -354,18 +424,32 @@ impl EnergyMeter {
             out.insert("__samples__".into(), samples as f64);
             out
         });
-        EnergyMeter { stop, handle: Some(handle), started: Instant::now() }
+        EnergyMeter {
+            stop,
+            handle: Some(handle),
+            started: Instant::now(),
+        }
     }
 
     /// Stop sampling and integrate.
     pub fn stop(mut self) -> EnergyReport {
         self.stop.store(true, Ordering::Relaxed);
-        let mut joules = self.handle.take().map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+        let mut joules = self
+            .handle
+            .take()
+            .map(|h| h.join().unwrap_or_default())
+            .unwrap_or_default();
         let samples = joules.remove("__samples__").unwrap_or(0.0) as u64;
         let wall_s = self.started.elapsed().as_secs_f64();
         let total_j: f64 = joules.values().sum();
         let rails_detected = joules.len();
-        EnergyReport { joules, wall_s, samples, mean_total_w: canonical_mean_w(total_j, wall_s), rails_detected }
+        EnergyReport {
+            joules,
+            wall_s,
+            samples,
+            mean_total_w: canonical_mean_w(total_j, wall_s),
+            rails_detected,
+        }
     }
 }
 
@@ -381,25 +465,39 @@ impl EnergyReport {
     /// rails/state snapshots of the window (`unix_ts` is the window start).
     /// The CLI's `energy --json` prints this *after* the usual `RESULT` lines,
     /// which stay byte-compatible.
-    pub fn to_json(&self, cmd: &[String], exit: Option<i32>, interval_ms: u64, before: &Snapshot, after: &Snapshot) -> String {
+    pub fn to_json(
+        &self,
+        cmd: &[String],
+        exit: Option<i32>,
+        interval_ms: u64,
+        before: &Snapshot,
+        after: &Snapshot,
+    ) -> String {
         let mut o = String::from("{\"schema\":\"box-state-energy/v1\",\"unix_ts\":");
         o.push_str(&format!("{:.3}", before.unix_ts));
         o.push_str(",\"command\":");
         o.push_str(&jesc(&cmd.join(" ")));
         o.push_str(",\"command_argv\":[");
         for (i, a) in cmd.iter().enumerate() {
-            if i > 0 { o.push(','); }
+            if i > 0 {
+                o.push(',');
+            }
             o.push_str(&jesc(a));
         }
         o.push_str("],\"exit\":");
-        o.push_str(&match exit { Some(c) => c.to_string(), None => "null".into() });
+        o.push_str(&match exit {
+            Some(c) => c.to_string(),
+            None => "null".into(),
+        });
         o.push_str(&format!(",\"interval_ms\":{interval_ms}"));
         o.push_str(&format!(",\"wall_s\":{:.3}", self.wall_s));
         o.push_str(&format!(",\"samples\":{}", self.samples));
         o.push_str(&format!(",\"rails_detected\":{}", self.rails_detected));
         o.push_str(",\"joules\":{");
         for (i, (k, v)) in self.joules.iter().enumerate() {
-            if i > 0 { o.push(','); }
+            if i > 0 {
+                o.push(',');
+            }
             o.push_str(&format!("{}:{v:.3}", jesc(k)));
         }
         o.push_str("},\"mean_total_w\":");
@@ -442,7 +540,10 @@ pub struct ThermalGuard {
 
 impl Default for ThermalGuard {
     fn default() -> Self {
-        ThermalGuard { max_mC: 90_000, trip_margin_mC: 10_000 }
+        ThermalGuard {
+            max_mC: 90_000,
+            trip_margin_mC: 10_000,
+        }
     }
 }
 
@@ -455,7 +556,11 @@ impl ThermalGuard {
                 None => self.max_mC,
             };
             if *t >= ceil {
-                return Err(format!("{name} at {:.1}C >= ceiling {:.1}C", *t as f64 / 1000.0, ceil as f64 / 1000.0));
+                return Err(format!(
+                    "{name} at {:.1}C >= ceiling {:.1}C",
+                    *t as f64 / 1000.0,
+                    ceil as f64 / 1000.0
+                ));
             }
         }
         Ok(())
@@ -471,18 +576,31 @@ mod tests {
         // hwmon => zero rails => empty-map sum::<f64>() is -0.0 (IEEE-754 Sum
         // seeds from -0.0), and -0.0/wall stays -0.0, printing "-0.00".
         let empty: f64 = BTreeMap::<String, f64>::new().values().sum();
-        assert!(empty.is_sign_negative(), "precondition: empty f64 sum is -0.0");
-        let m = canonical_mean_w(empty, 3.458);
-        assert!(m == 0.0 && m.is_sign_positive(), "-0.0 must canonicalize to +0.0");
-        assert_eq!(format!("{m:.2}"), "0.00");
+        // Which sign std's empty f64 sum carries changed across toolchains
+        // (1.74 gives +0.0, later compilers -0.0 via the Sum seed) — the
+        // regression pins the OUTPUT contract, so every zero flavor must
+        // canonicalize to +0.0, "0.00".
+        for seed in [empty, -0.0, 0.0] {
+            let m = canonical_mean_w(seed, 3.458);
+            assert!(
+                m == 0.0 && m.is_sign_positive(),
+                "-0.0 must canonicalize to +0.0"
+            );
+            assert_eq!(format!("{m:.2}"), "0.00");
+        }
         assert_eq!(canonical_mean_w(0.0, 0.0), 0.0, "zero wall time => +0.0");
         // real means are untouched (Thor VDD_GPU example: 112.7 J / 3.458 s)
         assert!((canonical_mean_w(112.7, 3.458) - 32.59).abs() < 0.01);
     }
     #[test]
     fn parses() {
-        assert_eq!(parse_loadavg("4.88 5.02 4.97 3/1234 5678\n"), Some((4.88, 5.02, 4.97)));
-        let m = parse_meminfo("MemTotal:       128794144 kB\nMemAvailable: 50331648 kB\nSwapFree:  16777216 kB \n");
+        assert_eq!(
+            parse_loadavg("4.88 5.02 4.97 3/1234 5678\n"),
+            Some((4.88, 5.02, 4.97))
+        );
+        let m = parse_meminfo(
+            "MemTotal:       128794144 kB\nMemAvailable: 50331648 kB\nSwapFree:  16777216 kB \n",
+        );
         assert_eq!(m["MemTotal"], 128794144);
         assert_eq!(m["MemAvailable"], 50331648);
         assert_eq!(m["SwapFree"], 16777216);
@@ -490,14 +608,24 @@ mod tests {
     }
     #[test]
     fn label_and_json() {
-        let mut s = Snapshot::default();
-        s.load = Some((8.1, 7.0, 6.0));
-        s.thermals_mC.insert("tj-thermal".into(), (57_100, Some(80_000)));
+        let mut s = Snapshot {
+            load: Some((8.1, 7.0, 6.0)),
+            mem_available_kib: Some(50 * 1024 * 1024),
+            ..Default::default()
+        };
+        s.thermals_mC
+            .insert("tj-thermal".into(), (57_100, Some(80_000)));
         s.freqs_hz.insert("gpu-gpc-0".into(), 1_575_000_000);
         s.rails_uw.insert("VDD_GPU".into(), 24_300_000);
-        s.mem_available_kib = Some(50 * 1024 * 1024);
         let l = s.label();
-        assert!(l.contains("load=8.1") && l.contains("57.1C") && l.contains("1575MHz") && l.contains("24.3W") && l.contains("avail=50.0G"), "{l}");
+        assert!(
+            l.contains("load=8.1")
+                && l.contains("57.1C")
+                && l.contains("1575MHz")
+                && l.contains("24.3W")
+                && l.contains("avail=50.0G"),
+            "{l}"
+        );
         let j = s.to_json();
         assert!(j.contains("\"schema\":\"box-state/v1\"") && j.contains("\"VDD_GPU\":24300000"));
         assert!(j.contains("\"freqs_hz\":{\"gpu-gpc-0\":1575000000}"), "{j}");
@@ -509,34 +637,59 @@ mod tests {
         // carry the honest value under their own names.
         assert_eq!(normalize_freq_hz(1_575_000_000), 1_575_000_000); // Thor gpu-gpc-0: raw reading is Hz
         assert_eq!(normalize_freq_hz(1_107_000_000), 1_107_000_000); // Thor vic
-        assert_eq!(normalize_freq_hz(355_200), 355_200_000);         // a true-kHz reporter scales ×1000
-        assert_eq!(normalize_freq_hz(100_000_001), 100_000_001);     // just above the magnitude rule
+        assert_eq!(normalize_freq_hz(355_200), 355_200_000); // a true-kHz reporter scales ×1000
+        assert_eq!(normalize_freq_hz(100_000_001), 100_000_001); // just above the magnitude rule
         assert_eq!(normalize_freq_hz(100_000_000), 100_000_000_000); // at the boundary: taken as kHz
         let mut s = Snapshot::default();
-        s.freqs_hz.insert("gpu-gpc-0".into(), normalize_freq_hz(1_575_000_000));
-        s.freqs_hz.insert("8188050000.vic".into(), normalize_freq_hz(1_107_000_000));
+        s.freqs_hz
+            .insert("gpu-gpc-0".into(), normalize_freq_hz(1_575_000_000));
+        s.freqs_hz
+            .insert("8188050000.vic".into(), normalize_freq_hz(1_107_000_000));
         let j = s.to_json();
-        assert!(j.contains("\"freqs_hz\":{\"8188050000.vic\":1107000000,\"gpu-gpc-0\":1575000000}"), "{j}");
-        assert!(j.contains("\"freqs_khz\":{\"8188050000.vic\":1107000,\"gpu-gpc-0\":1575000}"), "{j}");
+        assert!(
+            j.contains("\"freqs_hz\":{\"8188050000.vic\":1107000000,\"gpu-gpc-0\":1575000000}"),
+            "{j}"
+        );
+        assert!(
+            j.contains("\"freqs_khz\":{\"8188050000.vic\":1107000,\"gpu-gpc-0\":1575000}"),
+            "{j}"
+        );
     }
     #[test]
     fn energy_json_shape() {
         // box-state-energy/v1: schema first key, labeled units, argv round-trip,
         // exit passthrough, embedded before/after box-state/v1 snapshots.
-        let mut before = Snapshot::default();
-        before.unix_ts = 1798684059.642;
+        let mut before = Snapshot {
+            unix_ts: 1798684059.642,
+            ..Default::default()
+        };
         before.rails_uw.insert("VDD_GPU".into(), 13_376_960);
         let after = Snapshot::default();
-        let mut rep = EnergyReport { joules: BTreeMap::new(), wall_s: 3.458, samples: 56, mean_total_w: 20.71, rails_detected: 1 };
+        let mut rep = EnergyReport {
+            joules: BTreeMap::new(),
+            wall_s: 3.458,
+            samples: 56,
+            mean_total_w: 20.71,
+            rails_detected: 1,
+        };
         rep.joules.insert("VDD_GPU".into(), 71.629);
         let cmd: Vec<String> = vec!["./my bench".into(), "a\"b".into()];
         let j = rep.to_json(&cmd, Some(124), 50, &before, &after);
         assert!(j.starts_with("{\"schema\":\"box-state-energy/v1\""), "{j}");
         assert!(j.contains("\"unix_ts\":1798684059.642"), "{j}");
         assert!(j.contains("\"command\":\"./my bench a\\\"b\""), "{j}");
-        assert!(j.contains("\"command_argv\":[\"./my bench\",\"a\\\"b\"]"), "{j}");
-        assert!(j.contains("\"exit\":124") && j.contains("\"interval_ms\":50"), "{j}");
-        assert!(j.contains("\"wall_s\":3.458") && j.contains("\"samples\":56"), "{j}");
+        assert!(
+            j.contains("\"command_argv\":[\"./my bench\",\"a\\\"b\"]"),
+            "{j}"
+        );
+        assert!(
+            j.contains("\"exit\":124") && j.contains("\"interval_ms\":50"),
+            "{j}"
+        );
+        assert!(
+            j.contains("\"wall_s\":3.458") && j.contains("\"samples\":56"),
+            "{j}"
+        );
         assert!(j.contains("\"rails_detected\":1"), "{j}");
         assert!(j.contains("\"joules\":{\"VDD_GPU\":71.629}"), "{j}");
         assert!(j.contains("\"mean_total_w\":20.71"), "{j}");
